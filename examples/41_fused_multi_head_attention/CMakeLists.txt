@@ -33,6 +33,11 @@ cutlass_example_add_executable(
   )
 
 cutlass_example_add_executable(
+  41_decode_attention
+  decode_attention.cu
+) 
+
+cutlass_example_add_executable(
   41_fused_multi_head_attention_variable_seqlen
   fused_multihead_attention_variable_seqlen.cu
   )
