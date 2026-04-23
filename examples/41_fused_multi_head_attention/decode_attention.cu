@@ -16,6 +16,9 @@ using accum_t  = float;
 
 static constexpr int kKeysPerBlock = 64;
 static constexpr int kHeadDim      = 128;
+static constexpr int kBatch        = 2;
+static constexpr int kHeads        = 8;
+static constexpr int kSeqLen       = 4096;
 
 using Decode = DecodeAttentionKernel<
     scalar_t,
@@ -56,7 +59,6 @@ void launch_prefill(
     pp.key_ptr          = K;
     pp.value_ptr        = V;
     pp.output_ptr       = O;
-    pp.output_accum_ptr = nullptr;
     pp.logsumexp_ptr    = nullptr;
     pp.scale            = 1.0f / sqrtf(float(head_dim));
     pp.num_batches      = batch;
@@ -76,6 +78,15 @@ void launch_prefill(
     pp.k_strideB        = seq_len * pp.k_strideM;
     pp.v_strideB        = seq_len * pp.v_strideM;
 
+    // kHeadDim=128时需要accum buffer
+    typename Prefill::output_accum_t* output_accum = nullptr;
+    if (Prefill::kNeedsOutputAccumulatorBuffer) {
+        cudaMalloc(&output_accum,
+                   size_t(batch) * heads * 1 * head_dim
+                   * sizeof(typename Prefill::output_accum_t));
+    }
+    pp.output_accum_ptr = output_accum;
+
     int smem_bytes = sizeof(typename Prefill::SharedStorage);
     auto kernel_fn = attention_kernel_batched_impl<Prefill>;
     if (smem_bytes > 0xc000) {
@@ -85,6 +96,8 @@ void launch_prefill(
             smem_bytes);
     }
     kernel_fn<<<pp.getBlocksGrid(), pp.getThreadsGrid(), smem_bytes>>>(pp);
+
+    if (output_accum) cudaFree(output_accum);
 }
 
 // decode的launch逻辑
@@ -128,10 +141,10 @@ void launch_decode(
 int main() {
     srand(42);
 
-    const int batch      = 2;
-    const int heads      = 8;
-    const int seq_len    = 512;
-    const int head_dim   = kHeadDim;
+    const int batch    = kBatch;
+    const int heads    = kHeads;
+    const int seq_len  = kSeqLen;
+    const int head_dim = kHeadDim;
     const int num_blocks = (seq_len + kKeysPerBlock - 1) / kKeysPerBlock;
 
     const size_t q_count  = batch * 1       * heads * head_dim;
