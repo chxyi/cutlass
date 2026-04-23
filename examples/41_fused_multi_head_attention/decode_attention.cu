@@ -115,7 +115,7 @@ void launch_decode(
     dp.v_strideB   = seq_len * dp.v_strideM;
 
     dim3 grid(num_blocks, heads, batch);
-    dim3 block(kHeadDim);
+    dim3 block(kHeadDim / 2);
     decode_attention_kernel<Decode><<<grid, block>>>(dp);
 
     dim3 grid2(heads, batch);
