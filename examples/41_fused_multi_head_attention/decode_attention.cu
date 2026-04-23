@@ -15,7 +15,7 @@ using scalar_t = cutlass::half_t;
 using accum_t  = float;
 
 static constexpr int kKeysPerBlock = 64;
-static constexpr int kHeadDim      = 64;
+static constexpr int kHeadDim      = 128;
 
 using Decode = DecodeAttentionKernel<
     scalar_t,
@@ -28,9 +28,9 @@ using Prefill = AttentionKernel<
     scalar_t,
     cutlass::arch::Sm80,
     true,
-    64,
-    64,
-    64,
+    64,        // kQueriesPerBlock
+    64,        // kKeysPerBlock
+    kHeadDim,  // kMaxK
     false,
     false
 >;
@@ -131,7 +131,7 @@ int main() {
     const int batch      = 2;
     const int heads      = 8;
     const int seq_len    = 512;
-    const int head_dim   = 64;
+    const int head_dim   = kHeadDim;
     const int num_blocks = (seq_len + kKeysPerBlock - 1) / kKeysPerBlock;
 
     const size_t q_count  = batch * 1       * heads * head_dim;
