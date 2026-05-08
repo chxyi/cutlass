@@ -39,19 +39,12 @@ __global__ void decode_attention_kernel(typename Kernel::Params p) {
     constexpr int kUnroll       = 4;  // 每次处理4个key
 
     // 向量化：每个thread处理4个维度（2个half2）
-    // 单warp设计：固定32线程，kNumWarps=1
-    constexpr int kThreads  = 32;
-    constexpr int kNumWarps = kThreads / 32;
-
-    // smem需要存kUnroll个warp结果
-    __shared__ accum_t warp_sums[kNumWarps * kUnroll];
+    // 单warp设计：固定32线程，无需smem和__syncthreads
 
     int block_id = blockIdx.x;
     int head_id  = blockIdx.y;
     int batch_id = blockIdx.z;
     int tid      = threadIdx.x;  // tid ∈ [0, 32)
-    int warp_id  = tid / 32;     // 始终为 0（单warp）
-    int lane_id  = tid % 32;
 
     int key_start = block_id * kKeysPerBlock;
     int key_end   = min(key_start + kKeysPerBlock, p.num_keys);
@@ -99,25 +92,14 @@ __global__ void decode_attention_kernel(typename Kernel::Params p) {
             for (int offset = 16; offset > 0; offset >>= 1)
                 prods[u] += __shfl_down_sync(0xffffffff, prods[u], offset);
 
-        // lane 0写入smem，只需一次sync
-        if (lane_id == 0)
-            for (int u = 0; u < kUnroll; u++)
-                warp_sums[warp_id * kUnroll + u] = prods[u];
-        __syncthreads();
-
-        // thread 0跨warp规约得到kUnroll个完整score
-        if (tid == 0)
-            for (int u = 0; u < kUnroll; u++) {
-                accum_t s = 0;
-                for (int w = 0; w < kNumWarps; w++)
-                    s += warp_sums[w * kUnroll + u];
-                warp_sums[u] = s;  // 写回前kUnroll个slot
-            }
-        __syncthreads();
+        // lane 0的结果广播至所有lane，替代smem + __syncthreads
+        accum_t scores[kUnroll];
+        for (int u = 0; u < kUnroll; u++)
+            scores[u] = __shfl_sync(0xffffffff, prods[u], 0);
 
         // 处理kUnroll个key的softmax和V累加
         for (int u = 0; u < kUnroll; u++) {
-            accum_t score = warp_sums[u];
+            accum_t score = scores[u];
 
             // 用2个half2加载V
             const __half2* v_ptr = reinterpret_cast<const __half2*>(
@@ -162,21 +144,8 @@ __global__ void decode_attention_kernel(typename Kernel::Params p) {
         for (int offset = 16; offset > 0; offset >>= 1)
             prod += __shfl_down_sync(0xffffffff, prod, offset);
 
-        // 每个warp的lane 0写入smem
-        if (lane_id == 0)
-            warp_sums[warp_id] = prod;
-        __syncthreads();
-
-        // thread 0跨warp规约得到完整score
-        accum_t score = 0.0f;
-        if (tid == 0) {
-            for (int w = 0; w < kNumWarps; w++)
-                score += warp_sums[w];
-            warp_sums[0] = score;
-        }
-        __syncthreads();
-
-        score = warp_sums[0];
+        // lane 0的结果广播至所有lane，替代smem + __syncthreads
+        accum_t score = __shfl_sync(0xffffffff, prod, 0);
 
         const __half2* v_ptr = reinterpret_cast<const __half2*>(
             p.value_ptr +
