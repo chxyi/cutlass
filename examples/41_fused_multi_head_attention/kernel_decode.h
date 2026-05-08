@@ -31,6 +31,15 @@ struct DecodeAttentionKernel {
     };
 };
 
+// Load 4 fp16 values as a single 64-bit LD.64 (uint2), halving load instruction count
+// vs two separate half2 loads when kHeadDim=128 (2 half2 per thread).
+__device__ __forceinline__
+void load_half4(const __half2* ptr, float2& lo, float2& hi) {
+    uint2 v = *reinterpret_cast<const uint2*>(ptr);
+    lo = __half22float2(*reinterpret_cast<const __half2*>(&v.x));
+    hi = __half22float2(*reinterpret_cast<const __half2*>(&v.y));
+}
+
 template <typename Kernel>
 __global__ void decode_attention_kernel(typename Kernel::Params p) {
     using accum_t = typename Kernel::accum_t;
@@ -54,12 +63,9 @@ __global__ void decode_attention_kernel(typename Kernel::Params p) {
         p.query_ptr +
         batch_id * p.q_strideB +
         head_id  * p.q_strideH);
-    __half2 q_lo = q_ptr[tid * 2];
-    __half2 q_hi = q_ptr[tid * 2 + 1];
-
-    // 转成float2方便计算
-    float2 qf_lo = __half22float2(q_lo);
-    float2 qf_hi = __half22float2(q_hi);
+    // 转成float2方便计算（1条 LD.64 代替2条 LD.32）
+    float2 qf_lo, qf_hi;
+    load_half4(q_ptr + tid * 2, qf_lo, qf_hi);
 
     accum_t mi      = -1e9f;
     accum_t s_prime = 0.0f;
@@ -77,10 +83,8 @@ __global__ void decode_attention_kernel(typename Kernel::Params p) {
                 batch_id   * p.k_strideB +
                 (ki + u)   * p.k_strideM +
                 head_id    * p.k_strideH);
-            __half2 k_lo = k_ptr[tid * 2];
-            __half2 k_hi = k_ptr[tid * 2 + 1];
-            float2  kf_lo = __half22float2(k_lo);
-            float2  kf_hi = __half22float2(k_hi);
+            float2 kf_lo, kf_hi;
+            load_half4(k_ptr + tid * 2, kf_lo, kf_hi);
 
             // 四个维度的乘积求和
             prods[u] = (qf_lo.x * kf_lo.x + qf_lo.y * kf_lo.y
@@ -107,10 +111,8 @@ __global__ void decode_attention_kernel(typename Kernel::Params p) {
                 batch_id   * p.v_strideB +
                 (ki + u)   * p.v_strideM +
                 head_id    * p.v_strideH);
-            __half2 v_lo = v_ptr[tid * 2];
-            __half2 v_hi = v_ptr[tid * 2 + 1];
-            float2  vf_lo = __half22float2(v_lo);
-            float2  vf_hi = __half22float2(v_hi);
+            float2 vf_lo, vf_hi;
+            load_half4(v_ptr + tid * 2, vf_lo, vf_hi);
 
             accum_t mi_new  = fmaxf(mi, score);
             accum_t rescale = expf(mi - mi_new);
@@ -132,10 +134,8 @@ __global__ void decode_attention_kernel(typename Kernel::Params p) {
             batch_id * p.k_strideB +
             ki       * p.k_strideM +
             head_id  * p.k_strideH);
-        __half2 k_lo = k_ptr[tid * 2];
-        __half2 k_hi = k_ptr[tid * 2 + 1];
-        float2  kf_lo = __half22float2(k_lo);
-        float2  kf_hi = __half22float2(k_hi);
+        float2 kf_lo, kf_hi;
+        load_half4(k_ptr + tid * 2, kf_lo, kf_hi);
 
         accum_t prod = (qf_lo.x * kf_lo.x + qf_lo.y * kf_lo.y
                       + qf_hi.x * kf_hi.x + qf_hi.y * kf_hi.y) * p.scale;
@@ -152,10 +152,8 @@ __global__ void decode_attention_kernel(typename Kernel::Params p) {
             batch_id * p.v_strideB +
             ki       * p.v_strideM +
             head_id  * p.v_strideH);
-        __half2 v_lo = v_ptr[tid * 2];
-        __half2 v_hi = v_ptr[tid * 2 + 1];
-        float2  vf_lo = __half22float2(v_lo);
-        float2  vf_hi = __half22float2(v_hi);
+        float2 vf_lo, vf_hi;
+        load_half4(v_ptr + tid * 2, vf_lo, vf_hi);
 
         // online softmax更新
         accum_t mi_new  = fmaxf(mi, score);
